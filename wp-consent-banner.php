@@ -549,7 +549,8 @@ function wp_consent_banner_options_page_html() {
 /**
  * ====== FRONTEND: Inyectar CSS + JS ======
  */
-add_action('wp_head', 'wp_consent_banner_inject_consent_mode', 1);
+// Muy temprano: el 'default' de Consent Mode tiene que quedar antes de cualquier contenedor de GTM que otro plugin imprima en el head.
+add_action('wp_head', 'wp_consent_banner_inject_consent_mode', -1000);
 add_action('wp_head', 'wp_consent_banner_output_blocked_scripts', 2);
 add_filter('script_loader_tag', 'wp_consent_banner_gate_script_tag', 10, 3);
 add_action('wp_enqueue_scripts', 'wp_consent_banner_enqueue_frontend');
