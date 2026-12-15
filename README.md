@@ -143,8 +143,58 @@ gtag('consent', 'update', {
 });
 ```
 
+### 🔒 Bloquear scripts hasta que el visitante acepte
+
+**Desde el panel:** en Configuración > Consent Banner, sección *Scripts That Need Consent*, pega el snippet completo en *Statistics scripts* o *Marketing scripts*. El plugin lo imprime en el `<head>` dentro de un `<template>` y solo se ejecuta cuando el visitante acepta esa categoría. **Quita ese mismo snippet del tema o de otros plugins**, si no, seguirá cargando sin consentimiento. Para editar estos campos la cuenta necesita el permiso `unfiltered_html`.
+
+**Desde código (scripts encolados con `wp_enqueue_script`):**
+
+```php
+add_filter('wp_consent_banner_script_categories', function ($map) {
+    $map['mi-pixel'] = 'marketing'; // handle => preferences | statistics | marketing
+    return $map;
+});
+```
+
+**A mano en el HTML del tema:**
+
+Google Consent Mode solo frena a las etiquetas de Google que lo respetan. Cualquier otro script (Meta Pixel, Hotjar, TikTok, etc.) carga igual si está pegado en la página o en GTM sin condición. Para que respete el rechazo, márcalo con su categoría y el banner lo activa **solo cuando el visitante acepta esa categoría**:
+
+```html
+<!-- Un script suelto: cambia type a "text/plain" y agrega la categoría -->
+<script type="text/plain" data-consent-category="statistics" src="https://ejemplo.com/analytics.js"></script>
+
+<!-- Un snippet completo (por ejemplo el Meta Pixel): envuélvelo en <template> -->
+<template data-consent-category="marketing">
+  <script>
+    /* pega aquí el código del Pixel tal como te lo da Meta */
+  </script>
+</template>
+```
+
+Categorías: `preferences`, `statistics`, `marketing` (`necessary` siempre está permitida).
+
+**En GTM:** las etiquetas que no son de Google (Custom HTML) no ven Consent Mode por sí solas. Usa como trigger el evento `consent_banner_update` del dataLayer con la condición `consent_marketing` (o `consent_statistics`) igual a `true`, o en la configuración de consentimiento de la etiqueta exige `ad_storage` / `analytics_storage`.
+
+**API en JavaScript:**
+
+```javascript
+ConsentBanner.open();                       // reabre el banner
+ConsentBanner.hasConsent("marketing");      // true / false
+ConsentBanner.onConsent("statistics", fn);  // corre fn cuando (y si) aceptan esa categoría
+ConsentBanner.getConsent();                 // { preferences, statistics, marketing } o null
+```
+
+Cualquier enlace o botón con `data-consent-open` reabre el banner, por ejemplo `<a href="#" data-consent-open>Configurar cookies</a>` en el footer. Así el visitante puede retirar su consentimiento aunque ocultes el ícono minimizado.
+
+**Cómo funciona ahora:**
+- Antes de que elija, nada opcional carga. Cerrar con la X sin marcar nada cuenta como rechazo.
+- Los switches no mandan nada hasta que confirma con un botón. Antes, mover un switch mandaba un `update` a GTM aunque el visitante no confirmara; ahora GTM recibe un solo `update` con la elección final (las mismas 7 claves de Consent Mode de siempre).
+- La elección se guarda con fecha y se vuelve a preguntar a los 12 meses (`consentMaxAgeDays` en la configuración). Las elecciones guardadas con la versión anterior del banner se conservan (se hicieron con un botón) y desde la actualización cuentan los 12 meses.
+- Si alguien retira una categoría que había aceptado, se borran las cookies conocidas de esa categoría (`_ga`, `_gid`, `_hj*`, `_fbp`, `_fbc`, `_gcl_*`) y la página se recarga para descargar los scripts.
+
 ### Configuración en GTM
-1. El plugin genera automáticamente el evento "Consent Update" cuando el usuario cambia sus preferencias
+1. El plugin genera el evento "Consent Update" cuando el usuario confirma su elección con un botón (no al mover un switch)
 2. Configura tus tags para que respeten los consentimientos
 3. El plugin manejará automáticamente la actualización de consentimientos
 4. Necessary cookies (security_storage y functionality_storage) siempre están en "granted"
@@ -154,11 +204,13 @@ gtag('consent', 'update', {
 ### LocalStorage
 - **Clave**: `userPreferences`
 - **Formato**: JSON con las preferencias del usuario
-- **Duración**: Persiste hasta que el usuario borre los datos del navegador
+- **Duración**: 12 meses (`consentMaxAgeDays`); después se vuelve a preguntar
 
 ### Estructura de Datos
 ```json
 {
+  "version": 2,
+  "timestamp": 1765800000000,
   "preferences": true,
   "statistics": false,
   "marketing": true

@@ -2,7 +2,7 @@
 /*
 Plugin Name: Consent Banner
 Description: Cookie Consent Banner with configuration panel and Google Tag Manager compatibility.
-Version: 1.5
+Version: 1.6
 Author: Lyca
 */
 
@@ -137,7 +137,7 @@ function wp_consent_banner_reset_handler() {
  */
 function wp_consent_banner_default_options() {
     return [
-        'text' => 'We use cookies to enhance your experience. By continuing to visit this site you agree to our use of cookies.',
+        'text' => 'We would like to use optional cookies for preferences, statistics and marketing. They stay off unless you allow them, and you can change your choice at any time from the cookie icon.',
         'image' => plugin_dir_url(__FILE__) . 'dist/cookie_100.png',
         'icon_position' => 'left',
         'show_minimized_icon' => '1',
@@ -174,12 +174,26 @@ function wp_consent_banner_default_options() {
         'text_button_deny_all' => 'Deny All',
         'text_button_allow_selection' => 'Allow Selection',
         'text_button_allow_all' => 'Allow All',
+
+        // Scripts que solo cargan si el visitante acepta su categoría
+        'scripts_statistics' => '',
+        'scripts_marketing' => '',
     ];
 }
+
+/**
+ * Texto por defecto de versiones anteriores ("al continuar aceptas").
+ * Si un sitio lo guardó sin cambiarlo, se reemplaza por el nuevo, porque no vale como consentimiento.
+ */
+define( 'WP_CONSENT_BANNER_LEGACY_TEXT', 'We use cookies to enhance your experience. By continuing to visit this site you agree to our use of cookies.' );
 
 function wp_consent_banner_get_options() {
     $defaults = wp_consent_banner_default_options();
     $saved = get_option(WP_CONSENT_BANNER_OPTION_KEY, []);
+    if (!is_array($saved)) $saved = [];
+    if (isset($saved['text']) && trim($saved['text']) === WP_CONSENT_BANNER_LEGACY_TEXT) {
+        unset($saved['text']);
+    }
     return wp_parse_args($saved, $defaults);
 }
 
@@ -232,7 +246,19 @@ function wp_consent_banner_field_font_cb($args) {
 function wp_consent_banner_options_sanitize($input) {
     $defaults = wp_consent_banner_default_options();
     $out = [];
+    $current = get_option(WP_CONSENT_BANNER_OPTION_KEY, []);
+    if (!is_array($current)) $current = [];
     foreach ($defaults as $key => $def) {
+        if (strpos($key, 'scripts_') === 0) {
+            // HTML/JS crudo: solo quien puede publicar HTML sin filtrar (unfiltered_html) puede cambiarlo.
+            // Si no puede (o el campo no llegó), se conserva lo que ya estaba guardado.
+            if (current_user_can('unfiltered_html') && isset($input[$key])) {
+                $out[$key] = trim((string) $input[$key]);
+            } else {
+                $out[$key] = isset($current[$key]) ? $current[$key] : $def;
+            }
+            continue;
+        }
         if (isset($input[$key])) {
             if (strpos($key, 'color_') === 0) {
                 $out[$key] = sanitize_hex_color($input[$key]);
@@ -328,6 +354,29 @@ function wp_consent_banner_options_page_html() {
                 </tr>
             </table>
             
+            <!-- Scripts que necesitan consentimiento -->
+            <h3 style="font-weight: bold; font-size: 1.1em; text-decoration: underline; margin-top: 20px;">Scripts That Need Consent:</h3>
+            <p>Paste the full snippet (for example the Meta Pixel or Hotjar code). It stays inactive until the visitor allows that category.
+            <strong>Remove the same snippet from your theme or other plugins</strong>, or it will keep loading without consent.</p>
+            <?php $can_edit_scripts = current_user_can('unfiltered_html'); ?>
+            <?php if (!$can_edit_scripts): ?>
+                <p><em>Your account can't edit raw HTML on this site, so these fields are read-only.</em></p>
+            <?php endif; ?>
+            <table class="form-table">
+                <tr>
+                    <th scope="row">Statistics scripts<br><small>(Google Analytics, Hotjar...)</small></th>
+                    <td>
+                        <textarea name="<?php echo WP_CONSENT_BANNER_OPTION_KEY; ?>[scripts_statistics]" rows="6" style="width:100%; font-family:monospace;" <?php disabled(!$can_edit_scripts); ?>><?php echo esc_textarea($opts['scripts_statistics']); ?></textarea>
+                    </td>
+                </tr>
+                <tr>
+                    <th scope="row">Marketing scripts<br><small>(Meta Pixel, TikTok, Google Ads...)</small></th>
+                    <td>
+                        <textarea name="<?php echo WP_CONSENT_BANNER_OPTION_KEY; ?>[scripts_marketing]" rows="6" style="width:100%; font-family:monospace;" <?php disabled(!$can_edit_scripts); ?>><?php echo esc_textarea($opts['scripts_marketing']); ?></textarea>
+                    </td>
+                </tr>
+            </table>
+
             <!-- Icon URL - Ocupa toda la fila -->
             <table class="form-table">
                 <tr>
@@ -500,7 +549,10 @@ function wp_consent_banner_options_page_html() {
 /**
  * ====== FRONTEND: Inyectar CSS + JS ======
  */
-add_action('wp_head', 'wp_consent_banner_inject_consent_mode', 1);
+// Muy temprano: el 'default' de Consent Mode tiene que quedar antes de cualquier contenedor de GTM que otro plugin imprima en el head.
+add_action('wp_head', 'wp_consent_banner_inject_consent_mode', -1000);
+add_action('wp_head', 'wp_consent_banner_output_blocked_scripts', 2);
+add_filter('script_loader_tag', 'wp_consent_banner_gate_script_tag', 10, 3);
 add_action('wp_enqueue_scripts', 'wp_consent_banner_enqueue_frontend');
 
 /**
@@ -529,6 +581,49 @@ function wp_consent_banner_inject_consent_mode() {
     </script>
     <?php
 }
+
+/**
+ * Imprime los snippets de Statistics y Marketing dentro de <template>: el navegador no los ejecuta
+ * hasta que el banner los activa, cuando el visitante acepta esa categoría.
+ */
+function wp_consent_banner_output_blocked_scripts() {
+    $opts = wp_consent_banner_get_options();
+    foreach (['statistics', 'marketing'] as $category) {
+        $snippet = isset($opts["scripts_{$category}"]) ? trim($opts["scripts_{$category}"]) : '';
+        if ($snippet === '') continue;
+        echo '<template data-consent-category="' . esc_attr($category) . '">' . "\n" . $snippet . "\n" . '</template>' . "\n";
+    }
+}
+
+/**
+ * Para desarrolladores: bloquear scripts encolados con wp_enqueue_script hasta que haya consentimiento.
+ *
+ *   add_filter('wp_consent_banner_script_categories', function ($map) {
+ *       $map['mi-pixel'] = 'marketing'; // handle => preferences | statistics | marketing
+ *       return $map;
+ *   });
+ */
+function wp_consent_banner_gate_script_tag($tag, $handle, $src) {
+    $map = apply_filters('wp_consent_banner_script_categories', []);
+    if (!is_array($map) || empty($map[$handle])) return $tag;
+    $category = sanitize_key($map[$handle]);
+    if (!in_array($category, ['preferences', 'statistics', 'marketing'], true)) return $tag;
+    // Cambia el type de cada <script> del handle (incluidos sus inline) a text/plain.
+    return preg_replace_callback('/<script\b([^>]*)>/i', function ($m) use ($category) {
+        $attrs = $m[1];
+        $real_type = '';
+        if (preg_match('/\stype=(["\'])([^"\']*)\1/i', $attrs, $t)) {
+            $real_type = $t[2];
+            $attrs = str_replace($t[0], '', $attrs);
+        }
+        $extra = ' type="text/plain" data-consent-category="' . esc_attr($category) . '"';
+        if ($real_type !== '' && $real_type !== 'text/javascript') {
+            $extra .= ' data-type="' . esc_attr($real_type) . '"';
+        }
+        return '<script' . $extra . $attrs . '>';
+    }, $tag);
+}
+
 function wp_consent_banner_enqueue_frontend() {
     $opts = wp_consent_banner_get_options();
 
