@@ -1,5 +1,5 @@
 window.ConsentBannerConfig = {
-  text: "We use cookies to enhance your experience. By continuing to visit this site you agree to our use of cookies.",
+  text: "We would like to use optional cookies for preferences, statistics and marketing. They stay off unless you allow them, and you can change your choice at any time from the cookie icon.",
   image: window.location.origin + "/wp-content/plugins/wp-consent-banner/dist/cookie_100.png",
 
   colors: {
